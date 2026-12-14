@@ -522,9 +522,9 @@ async function loadCallRequests() {
       · ${esc(r.status)} · ${esc(timeAgo(r.created_at))}</p>
       ${r.status === "accepted" && (r.other_phone || r.other_messenger)
         ? `<p class="muted small">Choose how to reach ${esc(otherName)}:</p><div class="row wrap">
-            ${r.other_phone ? `<a class="btn btn-small btn-primary" href="tel:${esc(r.other_phone)}">📞 Call</a>
-            <a class="btn btn-small" href="sms:${esc(r.other_phone)}">💬 Text</a>` : ""}
-            ${r.other_messenger ? `<a class="btn btn-small btn-primary" href="https://m.me/${esc(r.other_messenger)}" target="_blank" rel="noopener">Messenger</a>` : ""}
+            ${r.other_phone ? `<a class="btn btn-small btn-primary" href="tel:${esc(String(r.other_phone).replace(/[^0-9+]/g, ""))}">📞 Call now</a>
+            <a class="btn btn-small" href="sms:${esc(String(r.other_phone).replace(/[^0-9+]/g, ""))}">💬 Text</a>` : ""}
+            ${r.other_messenger ? `<a class="btn btn-small btn-primary" href="https://m.me/${esc(r.other_messenger)}" target="_blank" rel="noopener">💬 Messenger</a>` : ""}
           </div>`
         : r.status === "accepted" ? "<p class='muted small'>Accepted — they haven't saved contact info yet. Message them in the app instead.</p>" : ""}
       ${incoming && r.status === "pending" ? `<div class="row">
