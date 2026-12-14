@@ -67,7 +67,7 @@
               <label>From <input id="routeFrom" maxlength="80" placeholder="Gregory, MI"></label>
               <label>Heading to <input id="routeTo" maxlength="80" placeholder="Branch, MI"></label>
             </div>
-            <label>Note <input id="statusNote" maxlength="160" placeholder="Up for coffee / a meal / a call"></label>
+            <label>Note <span class="row"><input id="statusNote" maxlength="160" placeholder="Up for coffee / a meal / a call"><button class="btn btn-small btn-ghost mic-btn" type="button" data-mic="statusNote" aria-label="Dictate note">🎙️ Talk</button></span></label>
             <div class="checks">
               <label><input type="checkbox" id="openToMeet" checked> Open to meet up (meal/coffee)</label>
               <label><input type="checkbox" id="wantsChat" checked> Up for chat</label>
@@ -137,10 +137,11 @@
             <button class="btn btn-small btn-ghost quick-msg" type="button" data-text="Where are you headed next?">🧭 Headed where?</button>
           </div>
           <form id="messageForm" class="row">
-            <input id="messageInput" maxlength="1000" placeholder="Message…" autocomplete="off" aria-label="Message">
+            <input id="messageInput" maxlength="1000" placeholder="Message or tap Talk…" autocomplete="off" aria-label="Message">
+            <button class="btn btn-ghost mic-btn" type="button" data-mic="messageInput" aria-label="Dictate message">🎙️ Talk</button>
             <button class="btn btn-primary" type="submit">Send</button>
           </form>
-          <p class="fineprint">Don't type while driving. Pull over or use voice-to-text at a stop.</p>
+          <p class="fineprint">Don't type while driving. Tap 🎙️ Talk to dictate, or pull over first.</p>
         </div>
         <div class="card">
           <h3>Call requests</h3>
@@ -174,6 +175,7 @@
               </select>
             </label>
             <label>Tip <textarea id="tipBody" maxlength="1000" rows="3" required placeholder="What should a traveling comic know?"></textarea></label>
+            <button class="btn btn-small btn-ghost mic-btn" type="button" data-mic="tipBody" aria-label="Dictate tip">🎙️ Talk your tip</button>
             <button class="btn btn-primary" type="submit">Post travel tip</button>
             <p id="tipMsg" class="msg" role="status"></p>
           </form>

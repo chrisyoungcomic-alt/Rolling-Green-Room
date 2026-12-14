@@ -779,3 +779,47 @@ if (DEMO) {
   banner.classList.remove("hidden");
 }
 restoreSession();
+
+
+/* ---------- talk-to-text (voice dictation) ---------- */
+(function setupDictation() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  document.querySelectorAll(".mic-btn").forEach((btn) => {
+    if (!SR) {
+      btn.addEventListener("click", () =>
+        alert("Talk-to-text isn't supported in this browser. Try Chrome, or use your keyboard's microphone key."));
+      return;
+    }
+    btn.addEventListener("click", () => {
+      const target = document.getElementById(btn.dataset.mic);
+      if (!target) return;
+      const rec = new SR();
+      rec.lang = "en-US";
+      rec.interimResults = true;
+      rec.continuous = false;
+      const original = btn.textContent;
+      const baseText = target.value ? target.value.replace(/\s+$/, "") + " " : "";
+      btn.textContent = "🔴 Listening… tap to stop";
+      btn.disabled = false;
+      let stopped = false;
+      btn.onclick = () => { stopped = true; try { rec.stop(); } catch {} };
+      rec.onresult = (event) => {
+        let text = "";
+        for (const result of event.results) text += result[0].transcript;
+        target.value = (baseText + text).slice(0, target.maxLength > 0 ? target.maxLength : undefined);
+        target.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      rec.onerror = (event) => {
+        if (event.error !== "aborted" && event.error !== "no-speech") {
+          alert("Dictation stopped: " + event.error + ". Check microphone permission and try again.");
+        }
+      };
+      rec.onend = () => {
+        btn.textContent = original;
+        btn.onclick = null;
+        target.focus();
+      };
+      try { rec.start(); } catch { btn.textContent = original; }
+    });
+  });
+})();
