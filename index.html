@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#14532d">
+  <meta name="description" content="The Rolling Green Room — Comics calling comics. A free app for traveling comedians to find each other on the road.">
+  <title>The Rolling Green Room — Comics calling comics.</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">🎤</span>
+      <div>
+        <h1>The Rolling Green Room</h1>
+        <p>Comics calling comics.</p>
+      </div>
+    </div>
+    <button id="installBtn" class="btn btn-ghost hidden" type="button">Install app</button>
+  </header>
+
+  <div class="safety-banner" role="note">
+    🚗 <strong>Driving?</strong> Don't type or read while driving. Set your status before you roll, or let a passenger handle it.
+  </div>
+  <div id="modeBanner" class="mode-banner hidden" role="status"></div>
+
+  <main id="main" class="container">
+    <!-- Auth -->
+    <section id="authView" class="card">
+      <h2>Join free</h2>
+      <p class="muted">For traveling comedians: show you're Driving or Traveling, find comics nearby, chat, talk, and meet up for meals. Location sharing is always opt-in, city/area level only, and you can turn it off anytime.</p>
+      <form id="authForm">
+        <label>Stage name / display name
+          <input id="authName" name="displayName" autocomplete="name" maxlength="60" placeholder="e.g. Chris Young">
+        </label>
+        <label>Email
+          <input id="authEmail" name="email" type="email" autocomplete="email" placeholder="you@example.com">
+        </label>
+        <label>Password
+          <input id="authPassword" name="password" type="password" autocomplete="current-password" minlength="6" placeholder="At least 6 characters">
+        </label>
+        <div class="row">
+          <button class="btn btn-primary" type="submit" data-mode="signin">Sign in</button>
+          <button class="btn" type="submit" data-mode="signup">Create free account</button>
+        </div>
+        <p id="authMsg" class="msg" role="status"></p>
+      </form>
+      <p class="fineprint">Beta note: if email confirmation is on, check your inbox after signing up. No real payments happen in this beta.</p>
+    </section>
+
+    <div id="appView" class="hidden">
+      <!-- Board -->
+      <section id="tab-board" class="tab-panel">
+        <div class="card">
+          <h2>Your status</h2>
+          <form id="statusForm">
+            <div class="segmented" role="radiogroup" aria-label="Status">
+              <label><input type="radio" name="kind" value="driving"> 🚗 Driving</label>
+              <label><input type="radio" name="kind" value="traveling" checked> ✈️ Traveling</label>
+              <label><input type="radio" name="kind" value="off"> ⚪ Off</label>
+            </div>
+            <div class="grid2">
+              <label>From <input id="routeFrom" maxlength="80" placeholder="Gregory, MI"></label>
+              <label>Heading to <input id="routeTo" maxlength="80" placeholder="Branch, MI"></label>
+            </div>
+            <label>Note <input id="statusNote" maxlength="160" placeholder="Up for coffee / a meal / a call"></label>
+            <div class="checks">
+              <label><input type="checkbox" id="openToMeet" checked> Open to meet up (meal/coffee)</label>
+              <label><input type="checkbox" id="wantsChat" checked> Up for chat</label>
+              <label><input type="checkbox" id="wantsTalk"> Up for a call</label>
+            </div>
+            <label>Show this status for
+              <select id="statusHours">
+                <option value="1">1 hour</option>
+                <option value="4" selected>4 hours</option>
+                <option value="8">8 hours</option>
+                <option value="24">24 hours</option>
+              </select>
+            </label>
+            <fieldset class="location-box">
+              <legend>Location (optional, opt-in)</legend>
+              <label class="switch-row">
+                <input type="checkbox" id="locationOptIn">
+                <span>Share my general area with other comics</span>
+              </label>
+              <p class="muted small">City/area level only — never your exact spot. It expires with your status, and you can turn it off anytime.</p>
+              <label>City / area <input id="areaLabel" maxlength="80" placeholder="e.g. near Lansing, MI"></label>
+              <div class="row">
+                <button class="btn btn-small" type="button" id="useLocationBtn">Use my location (rounded)</button>
+                <button class="btn btn-small btn-ghost" type="button" id="clearLocationBtn">Clear location</button>
+              </div>
+              <p id="locationMsg" class="msg" role="status"></p>
+            </fieldset>
+            <div class="row">
+              <button class="btn btn-primary" type="submit">Go live</button>
+              <button class="btn btn-ghost" type="button" id="statusOffBtn">Turn status off</button>
+            </div>
+            <p id="statusMsg" class="msg" role="status"></p>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="row space-between">
+            <h2>On the road now</h2>
+            <button class="btn btn-small btn-ghost" type="button" id="refreshBoardBtn">Refresh</button>
+          </div>
+          <label class="search">Search comics, cities, routes
+            <input id="boardSearch" type="search" placeholder="Search…">
+          </label>
+          <div id="boardList" class="stack"><p class="muted">Loading…</p></div>
+        </div>
+      </section>
+
+      <!-- Chat -->
+      <section id="tab-chat" class="tab-panel hidden">
+        <div class="card">
+          <h2 id="chatTitle">Green room chat</h2>
+          <p class="muted small" id="chatSubtitle">Everyone in the beta can see lobby messages. Direct messages are between you and that comic.</p>
+          <div class="row">
+            <button class="btn btn-small" type="button" id="lobbyBtn">Lobby</button>
+            <span id="dmLabel" class="pill hidden"></span>
+          </div>
+          <div id="messageList" class="messages" aria-live="polite"></div>
+          <div class="row wrap">
+            <button class="btn btn-small btn-ghost quick-msg" type="button" data-text="Want to meet up for a meal?">🍔 Meal?</button>
+            <button class="btn btn-small btn-ghost quick-msg" type="button" data-text="Up for a quick call?">📞 Call?</button>
+            <button class="btn btn-small btn-ghost quick-msg" type="button" data-text="Where are you headed next?">🧭 Headed where?</button>
+          </div>
+          <form id="messageForm" class="row">
+            <input id="messageInput" maxlength="1000" placeholder="Message…" autocomplete="off" aria-label="Message">
+            <button class="btn btn-primary" type="submit">Send</button>
+          </form>
+          <p class="fineprint">Don't type while driving. Pull over or use voice-to-text at a stop.</p>
+        </div>
+        <div class="card">
+          <h3>Call requests</h3>
+          <p class="muted small">Phone numbers are shared only after the other comic accepts your call request.</p>
+          <label>Your cell (private until you accept a call)
+            <input id="myPhone" type="tel" autocomplete="tel" maxlength="30" placeholder="555-555-5555">
+          </label>
+          <button class="btn btn-small" type="button" id="savePhoneBtn">Save my number privately</button>
+          <div id="callList" class="stack"></div>
+        </div>
+      </section>
+
+      <!-- Travel tips -->
+      <section id="tab-tips" class="tab-panel hidden">
+        <div class="card">
+          <h2>Travel tips</h2>
+          <p class="muted small">Good food, cheap gas, safe parking, club intel — comics helping comics.</p>
+          <form id="tipForm">
+            <label>Title <input id="tipTitle" maxlength="100" required placeholder="Great diner off I-75"></label>
+            <div class="grid2">
+              <label>City <input id="tipCity" maxlength="60" placeholder="City"></label>
+              <label>State <input id="tipState" maxlength="30" placeholder="MI"></label>
+            </div>
+            <label>Category
+              <select id="tipCategory">
+                <option>Food</option><option>Gas / stops</option><option>Lodging</option>
+                <option>Parking</option><option>Club / venue</option><option>Other</option>
+              </select>
+            </label>
+            <label>Tip <textarea id="tipBody" maxlength="1000" rows="3" required placeholder="What should a traveling comic know?"></textarea></label>
+            <button class="btn btn-primary" type="submit">Post travel tip</button>
+            <p id="tipMsg" class="msg" role="status"></p>
+          </form>
+        </div>
+        <div id="tipList" class="stack"></div>
+      </section>
+
+      <!-- More -->
+      <section id="tab-more" class="tab-panel hidden">
+        <div class="card sponsor-slot">
+          <p class="eyebrow">Sponsor</p>
+          <div id="sponsorList"><p class="muted">This space is reserved for a sponsor who supports traveling comics.</p></div>
+        </div>
+        <div class="card">
+          <h2>Local deals</h2>
+          <div id="dealList"><p class="muted">Local businesses on comics' routes will offer deals here. None listed yet — check back.</p></div>
+        </div>
+        <div class="card">
+          <h2>Tip jar</h2>
+          <p class="muted small">Beta placeholder: this records a tip pledge only. <strong>No card is charged and no money moves yet.</strong> Real tips turn on later with a payment provider.</p>
+          <form id="pledgeForm">
+            <label>Amount (USD) <input id="pledgeAmount" type="number" min="1" max="500" step="1" value="5" required></label>
+            <label>Note <input id="pledgeNote" maxlength="160" placeholder="Thanks for keeping comics connected"></label>
+            <button class="btn btn-primary" type="submit">Pledge a tip (no charge)</button>
+            <p id="pledgeMsg" class="msg" role="status"></p>
+          </form>
+        </div>
+        <div class="card">
+          <h2>Safety &amp; privacy</h2>
+          <ul class="plain-list">
+            <li>Location is opt-in, area-level, expires, and can be turned off anytime.</li>
+            <li>Your phone number stays private until you accept a call request.</li>
+            <li>Use Report / Block on any comic's card if something's off.</li>
+            <li>Don't type or read while driving.</li>
+          </ul>
+          <h3>Blocked comics</h3>
+          <div id="blockList" class="stack"><p class="muted small">You haven't blocked anyone.</p></div>
+          <div class="row">
+            <button class="btn btn-ghost" type="button" id="signOutBtn">Sign out</button>
+          </div>
+          <p id="meLabel" class="fineprint"></p>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <nav id="bottomNav" class="bottom-nav hidden" aria-label="Main">
+    <button type="button" data-tab="board" class="active">🚗<span>Board</span></button>
+    <button type="button" data-tab="chat">💬<span>Chat</span></button>
+    <button type="button" data-tab="tips">🧭<span>Tips</span></button>
+    <button type="button" data-tab="more">⭐<span>More</span></button>
+  </nav>
+
+  <!-- Report dialog -->
+  <dialog id="reportDialog">
+    <form method="dialog" id="reportForm">
+      <h3 id="reportTitle">Report comic</h3>
+      <label>Reason
+        <select id="reportReason">
+          <option>Spam</option><option>Harassment</option><option>Unsafe behavior</option>
+          <option>Fake profile</option><option>Other</option>
+        </select>
+      </label>
+      <label>Details <textarea id="reportDetails" maxlength="1000" rows="3"></textarea></label>
+      <div class="row">
+        <button class="btn btn-primary" type="submit">Send report</button>
+        <button class="btn btn-ghost" type="button" id="reportCancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- Optional: copy config.example.js to config.js and fill in your Supabase URL + anon key.
+       Without config.js the app runs in local demo mode. -->
+  <script src="config.js" onerror="window.__rgrNoConfig=true"></script>
+  <script src="app.js"></script>
+</body>
+</html>

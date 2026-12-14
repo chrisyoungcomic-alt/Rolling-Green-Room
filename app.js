@@ -1,0 +1,735 @@
+"use strict";
+/* The Rolling Green Room — Comics calling comics.
+   Vanilla JS + Supabase (auth, Postgres, realtime).
+   Without a filled-in config.js it runs in local demo mode (localStorage only).
+   Location is opt-in, area-level (coords rounded to ~1 km), and expires. */
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+));
+
+const cfg = window.RGR_CONFIG || {};
+const configured =
+  typeof cfg.supabaseUrl === "string" &&
+  cfg.supabaseUrl.startsWith("https://") &&
+  !cfg.supabaseUrl.includes("YOUR-PROJECT") &&
+  typeof cfg.supabaseAnonKey === "string" &&
+  cfg.supabaseAnonKey.length > 20 &&
+  !cfg.supabaseAnonKey.includes("YOUR-SUPABASE");
+
+const sb = configured && window.supabase
+  ? window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey)
+  : null;
+const DEMO = !sb;
+
+const state = {
+  me: null,            // { id, name, email }
+  board: [],           // status rows with profile name joined in
+  blocked: new Set(),
+  dmWith: null,        // { id, name } or null = lobby
+  myCoords: null,      // { lat, lng } rounded, only if user opted in this session
+  reportTarget: null,
+  channel: null
+};
+
+/* ---------- local demo storage ---------- */
+const demoStore = {
+  read(key, fallback) {
+    try { return JSON.parse(localStorage.getItem("rgr:" + key)) ?? fallback; }
+    catch { return fallback; }
+  },
+  write(key, value) { localStorage.setItem("rgr:" + key, JSON.stringify(value)); }
+};
+
+/* ---------- helpers ---------- */
+function setMsg(id, text, isError) {
+  const el = $(id);
+  el.textContent = text || "";
+  el.classList.toggle("error", !!isError);
+}
+function timeAgo(iso) {
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return mins + "m ago";
+  const hrs = Math.round(mins / 60);
+  return hrs < 24 ? hrs + "h ago" : Math.round(hrs / 24) + "d ago";
+}
+function expiresIn(iso) {
+  const mins = Math.round((new Date(iso).getTime() - Date.now()) / 60000);
+  if (mins <= 0) return "expired";
+  if (mins < 60) return "for " + mins + " more min";
+  return "for " + Math.round(mins / 60) + " more hr";
+}
+function milesBetween(a, b) {
+  const R = 3958.8, rad = (d) => (d * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 +
+    Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.sqrt(h)));
+}
+function fail(prefix, error) {
+  console.error(prefix, error);
+  return prefix + ": " + (error && error.message ? error.message : "something went wrong");
+}
+
+/* ---------- tabs ---------- */
+document.querySelectorAll("#bottomNav button").forEach((btn) => {
+  btn.addEventListener("click", () => showTab(btn.dataset.tab));
+});
+function showTab(name) {
+  ["board", "chat", "tips", "more"].forEach((t) => {
+    $("tab-" + t).classList.toggle("hidden", t !== name);
+  });
+  document.querySelectorAll("#bottomNav button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.tab === name));
+  if (name === "chat") loadMessages();
+  if (name === "tips") loadTips();
+  if (name === "more") { loadSponsorsAndDeals(); loadBlocks(); }
+}
+
+/* ---------- auth ---------- */
+$("authForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const mode = event.submitter && event.submitter.dataset.mode;
+  const name = $("authName").value.trim();
+  const email = $("authEmail").value.trim();
+  const password = $("authPassword").value;
+
+  if (DEMO) {
+    if (!name) return setMsg("authMsg", "Enter your stage name to try the demo.", true);
+    const me = { id: "demo-" + name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), name, email };
+    demoStore.write("me", me);
+    return enterApp(me);
+  }
+  if (!email || !password) return setMsg("authMsg", "Enter your email and password.", true);
+  setMsg("authMsg", mode === "signup" ? "Creating your free account…" : "Signing in…");
+  try {
+    if (mode === "signup") {
+      if (!name) return setMsg("authMsg", "Enter your stage name so comics know who you are.", true);
+      const { data, error } = await sb.auth.signUp({
+        email, password, options: { data: { display_name: name } }
+      });
+      if (error) throw error;
+      if (!data.session) {
+        return setMsg("authMsg", "Account created — check your email to confirm, then sign in.");
+      }
+    } else {
+      const { error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+    }
+    await restoreSession();
+  } catch (e) { setMsg("authMsg", fail("Could not sign in", e), true); }
+});
+
+$("signOutBtn").addEventListener("click", async () => {
+  if (state.channel && sb) sb.removeChannel(state.channel);
+  if (DEMO) demoStore.write("me", null);
+  else await sb.auth.signOut();
+  location.reload();
+});
+
+async function restoreSession() {
+  if (DEMO) {
+    const me = demoStore.read("me", null);
+    if (me) enterApp(me);
+    return;
+  }
+  const { data } = await sb.auth.getSession();
+  if (!data.session) return;
+  const user = data.session.user;
+  let name = (user.user_metadata && user.user_metadata.display_name) || "";
+  const { data: profile } = await sb.from("profiles")
+    .select("display_name").eq("id", user.id).maybeSingle();
+  if (profile && profile.display_name) name = profile.display_name;
+  if (!name) name = user.email.split("@")[0];
+  // Make sure a profile row exists even if the signup trigger was not run.
+  await sb.from("profiles").upsert({ id: user.id, display_name: name }, { onConflict: "id" });
+  enterApp({ id: user.id, name, email: user.email });
+}
+
+async function enterApp(me) {
+  state.me = me;
+  $("authView").classList.add("hidden");
+  $("appView").classList.remove("hidden");
+  $("bottomNav").classList.remove("hidden");
+  $("meLabel").textContent = "Signed in as " + me.name + (me.email ? " (" + me.email + ")" : "") +
+    (DEMO ? " — demo mode" : "");
+  await loadBlocks();
+  await loadBoard();
+  await loadCallRequests();
+  subscribeRealtime();
+}
+
+/* ---------- status + board ---------- */
+$("useLocationBtn").addEventListener("click", () => {
+  if (!navigator.geolocation) {
+    return setMsg("locationMsg", "This device can't share location — type your city/area instead.", true);
+  }
+  setMsg("locationMsg", "Getting your general area…");
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      // Round to 2 decimals (~1 km) — area level, never an exact spot.
+      state.myCoords = {
+        lat: Math.round(pos.coords.latitude * 100) / 100,
+        lng: Math.round(pos.coords.longitude * 100) / 100
+      };
+      $("locationOptIn").checked = true;
+      setMsg("locationMsg", "Area saved (rounded, not exact). Add a city label above so comics recognize it.");
+    },
+    () => setMsg("locationMsg", "Location was not shared. That's fine — type your city/area instead.", true),
+    { timeout: 10000, maximumAge: 300000 }
+  );
+});
+$("clearLocationBtn").addEventListener("click", () => {
+  state.myCoords = null;
+  $("areaLabel").value = "";
+  $("locationOptIn").checked = false;
+  setMsg("locationMsg", "Location cleared. It won't be shared.");
+});
+
+$("statusForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const kind = document.querySelector('input[name="kind"]:checked').value;
+  if (kind === "off") return turnStatusOff();
+  const hours = Number($("statusHours").value);
+  const expires = new Date(Date.now() + hours * 3600000).toISOString();
+  const optIn = $("locationOptIn").checked;
+  const row = {
+    user_id: state.me.id,
+    kind,
+    route_from: $("routeFrom").value.trim() || null,
+    route_to: $("routeTo").value.trim() || null,
+    note: $("statusNote").value.trim() || null,
+    open_to_meet: $("openToMeet").checked,
+    wants_chat: $("wantsChat").checked,
+    wants_talk: $("wantsTalk").checked,
+    location_opt_in: optIn,
+    area_label: optIn ? ($("areaLabel").value.trim() || null) : null,
+    lat_rounded: optIn && state.myCoords ? state.myCoords.lat : null,
+    lng_rounded: optIn && state.myCoords ? state.myCoords.lng : null,
+    location_expires_at: optIn ? expires : null,
+    expires_at: expires,
+    updated_at: new Date().toISOString()
+  };
+  try {
+    if (DEMO) {
+      demoStore.write("myStatus", { ...row, display_name: state.me.name });
+    } else {
+      const { error } = await sb.from("statuses").upsert(row, { onConflict: "user_id" });
+      if (error) throw error;
+    }
+    setMsg("statusMsg", "You're live as " + kind + " " + expiresIn(expires) + ". Safe travels!");
+    await loadBoard();
+  } catch (e) { setMsg("statusMsg", fail("Could not post status", e), true); }
+});
+
+async function turnStatusOff() {
+  try {
+    if (DEMO) demoStore.write("myStatus", null);
+    else {
+      const { error } = await sb.from("statuses").delete().eq("user_id", state.me.id);
+      if (error) throw error;
+    }
+    setMsg("statusMsg", "Status off. You're invisible on the board.");
+    await loadBoard();
+  } catch (e) { setMsg("statusMsg", fail("Could not turn status off", e), true); }
+}
+$("statusOffBtn").addEventListener("click", turnStatusOff);
+$("refreshBoardBtn").addEventListener("click", loadBoard);
+$("boardSearch").addEventListener("input", renderBoard);
+
+async function loadBoard() {
+  try {
+    if (DEMO) {
+      const mine = demoStore.read("myStatus", null);
+      state.board = mine && new Date(mine.expires_at) > new Date() ? [mine] : [];
+    } else {
+      const { data, error } = await sb.from("statuses")
+        .select("*, profiles!statuses_user_id_fkey(display_name, home_city)")
+        .gt("expires_at", new Date().toISOString())
+        .order("updated_at", { ascending: false })
+        .limit(200);
+      if (error) throw error;
+      state.board = (data || []).map((r) => ({
+        ...r,
+        display_name: (r.profiles && r.profiles.display_name) || "A comic"
+      }));
+    }
+  } catch (e) {
+    $("boardList").innerHTML = "<p class='muted'>" + esc(fail("Could not load the board", e)) + "</p>";
+    return;
+  }
+  renderBoard();
+}
+
+function renderBoard() {
+  const q = $("boardSearch").value.trim().toLowerCase();
+  const rows = state.board.filter((r) =>
+    !state.blocked.has(r.user_id) &&
+    (!q || [r.display_name, r.area_label, r.route_from, r.route_to, r.note]
+      .join(" ").toLowerCase().includes(q)));
+  if (!rows.length) {
+    $("boardList").innerHTML =
+      "<p class='muted'>No comics on the board yet" + (q ? " matching that search" : "") +
+      ". Post your status above and be the first — comics calling comics.</p>";
+    return;
+  }
+  $("boardList").innerHTML = rows.map((r) => {
+    const mine = r.user_id === state.me.id;
+    const locLive = r.location_opt_in && r.area_label &&
+      (!r.location_expires_at || new Date(r.location_expires_at) > new Date());
+    let distance = "";
+    if (state.myCoords && r.lat_rounded != null && r.lng_rounded != null && !mine) {
+      distance = " · ~" + milesBetween(state.myCoords, { lat: r.lat_rounded, lng: r.lng_rounded }) + " mi away";
+    }
+    const route = [r.route_from, r.route_to].filter(Boolean).join(" → ");
+    return `<article class="comic-card">
+      <h3>${esc(r.display_name)}${mine ? " (you)" : ""}</h3>
+      <p>
+        <span class="badge ${r.kind === "traveling" ? "traveling" : ""}">${r.kind === "driving" ? "🚗 Driving" : "✈️ Traveling"}</span>
+        ${r.open_to_meet ? '<span class="badge meet">🍔 Open to meet</span>' : ""}
+        ${r.wants_chat ? '<span class="badge">💬 Chat</span>' : ""}
+        ${r.wants_talk ? '<span class="badge">📞 Talk</span>' : ""}
+      </p>
+      ${locLive ? `<p>📍 ${esc(r.area_label)}${esc(distance)}</p>` : ""}
+      ${route ? `<p class="muted">${esc(route)}</p>` : ""}
+      ${r.note ? `<p>${esc(r.note)}</p>` : ""}
+      <p class="fineprint">Live ${esc(expiresIn(r.expires_at))} · updated ${esc(timeAgo(r.updated_at))}</p>
+      ${mine ? "" : `<div class="row wrap">
+        <button class="btn btn-small" data-act="dm" data-id="${esc(r.user_id)}" data-name="${esc(r.display_name)}">Message</button>
+        <button class="btn btn-small" data-act="meal" data-id="${esc(r.user_id)}" data-name="${esc(r.display_name)}">Meet for a meal</button>
+        <button class="btn btn-small" data-act="call" data-id="${esc(r.user_id)}" data-name="${esc(r.display_name)}">Request call</button>
+        <button class="btn btn-small btn-ghost" data-act="report" data-id="${esc(r.user_id)}" data-name="${esc(r.display_name)}">Report</button>
+        <button class="btn btn-small btn-ghost" data-act="block" data-id="${esc(r.user_id)}" data-name="${esc(r.display_name)}">Block</button>
+      </div>`}
+    </article>`;
+  }).join("");
+}
+
+$("boardList").addEventListener("click", async (event) => {
+  const btn = event.target.closest("button[data-act]");
+  if (!btn) return;
+  const { act, id, name } = btn.dataset;
+  if (act === "dm" || act === "meal") {
+    openDm(id, name);
+    if (act === "meal") $("messageInput").value = "Want to meet up for a meal while we're both around?";
+  } else if (act === "call") {
+    await requestCall(id, name);
+  } else if (act === "report") {
+    state.reportTarget = { id, name };
+    $("reportTitle").textContent = "Report " + name;
+    $("reportDialog").showModal();
+  } else if (act === "block") {
+    if (confirm("Block " + name + "? You won't see their status or messages.")) {
+      await blockUser(id);
+    }
+  }
+});
+
+/* ---------- chat ---------- */
+function openDm(id, name) {
+  state.dmWith = { id, name };
+  $("chatTitle").textContent = "Chat with " + name;
+  $("dmLabel").textContent = "Direct message";
+  $("dmLabel").classList.remove("hidden");
+  showTab("chat");
+}
+$("lobbyBtn").addEventListener("click", () => {
+  state.dmWith = null;
+  $("chatTitle").textContent = "Green room chat";
+  $("dmLabel").classList.add("hidden");
+  loadMessages();
+});
+document.querySelectorAll(".quick-msg").forEach((b) =>
+  b.addEventListener("click", () => { $("messageInput").value = b.dataset.text; $("messageInput").focus(); }));
+
+async function loadMessages() {
+  if (!state.me) return;
+  let rows = [];
+  try {
+    if (DEMO) {
+      rows = demoStore.read("messages", []).filter((m) =>
+        state.dmWith
+          ? (m.sender_id === state.me.id && m.recipient_id === state.dmWith.id) ||
+            (m.sender_id === state.dmWith.id && m.recipient_id === state.me.id)
+          : !m.recipient_id);
+    } else {
+      let query = sb.from("messages")
+        .select("*, profiles!messages_sender_id_fkey(display_name)")
+        .order("created_at", { ascending: true }).limit(200);
+      query = state.dmWith
+        ? query.or(`and(sender_id.eq.${state.me.id},recipient_id.eq.${state.dmWith.id}),and(sender_id.eq.${state.dmWith.id},recipient_id.eq.${state.me.id})`)
+        : query.is("recipient_id", null);
+      const { data, error } = await query;
+      if (error) throw error;
+      rows = (data || []).map((m) => ({
+        ...m, display_name: (m.profiles && m.profiles.display_name) || "A comic"
+      }));
+    }
+  } catch (e) {
+    $("messageList").innerHTML = "<p class='muted'>" + esc(fail("Could not load messages", e)) + "</p>";
+    return;
+  }
+  rows = rows.filter((m) => !state.blocked.has(m.sender_id));
+  $("messageList").innerHTML = rows.length ? rows.map((m) => `
+    <div class="bubble ${m.sender_id === state.me.id ? "mine" : ""}">
+      <span class="who">${esc(m.sender_id === state.me.id ? "You" : (m.display_name || "A comic"))}</span>
+      ${esc(m.body)}
+      <span class="when">${esc(timeAgo(m.created_at))}</span>
+    </div>`).join("")
+    : "<p class='muted'>No messages yet. Say hello — comics calling comics.</p>";
+  $("messageList").scrollTop = $("messageList").scrollHeight;
+}
+
+$("messageForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const body = $("messageInput").value.trim();
+  if (!body) return;
+  $("messageInput").value = "";
+  try {
+    if (DEMO) {
+      const all = demoStore.read("messages", []);
+      all.push({
+        id: Date.now(), sender_id: state.me.id, display_name: state.me.name,
+        recipient_id: state.dmWith ? state.dmWith.id : null,
+        body, created_at: new Date().toISOString()
+      });
+      demoStore.write("messages", all);
+    } else {
+      const { error } = await sb.from("messages").insert({
+        sender_id: state.me.id,
+        recipient_id: state.dmWith ? state.dmWith.id : null,
+        body
+      });
+      if (error) throw error;
+    }
+    await loadMessages();
+  } catch (e) { alert(fail("Could not send", e)); }
+});
+
+/* ---------- call requests + private phone ---------- */
+$("savePhoneBtn").addEventListener("click", async () => {
+  const phone = $("myPhone").value.trim();
+  if (!phone) return alert("Enter your cell number first.");
+  try {
+    if (DEMO) demoStore.write("myPhone", phone);
+    else {
+      const { error } = await sb.from("private_contacts")
+        .upsert({ user_id: state.me.id, phone }, { onConflict: "user_id" });
+      if (error) throw error;
+    }
+    alert("Saved privately. It's shared only with a comic whose call request you accept (or who accepts yours).");
+  } catch (e) { alert(fail("Could not save number", e)); }
+});
+
+async function requestCall(id, name) {
+  if (!confirm("Ask " + name + " for a call? Your number is shared only if they accept.")) return;
+  try {
+    if (DEMO) {
+      const all = demoStore.read("calls", []);
+      all.push({ id: Date.now(), requester_id: state.me.id, recipient_id: id, recipient_name: name, status: "pending", created_at: new Date().toISOString() });
+      demoStore.write("calls", all);
+    } else {
+      const { error } = await sb.from("call_requests")
+        .insert({ requester_id: state.me.id, recipient_id: id });
+      if (error) throw error;
+    }
+    alert("Call request sent to " + name + ".");
+    await loadCallRequests();
+  } catch (e) { alert(fail("Could not send call request", e)); }
+}
+
+async function loadCallRequests() {
+  if (!state.me) return;
+  let rows = [];
+  try {
+    if (DEMO) {
+      rows = demoStore.read("calls", []);
+    } else {
+      const { data, error } = await sb.from("call_requests")
+        .select("*").order("created_at", { ascending: false }).limit(50);
+      if (error) throw error;
+      rows = data || [];
+      // Resolve names + accepted numbers.
+      const ids = [...new Set(rows.flatMap((r) => [r.requester_id, r.recipient_id]))];
+      if (ids.length) {
+        const { data: profs } = await sb.from("profiles").select("id, display_name").in("id", ids);
+        const names = Object.fromEntries((profs || []).map((p) => [p.id, p.display_name]));
+        rows.forEach((r) => {
+          r.requester_name = names[r.requester_id] || "A comic";
+          r.recipient_name = names[r.recipient_id] || "A comic";
+        });
+      }
+      for (const r of rows.filter((x) => x.status === "accepted")) {
+        const other = r.requester_id === state.me.id ? r.recipient_id : r.requester_id;
+        const { data: contact } = await sb.from("private_contacts")
+          .select("phone").eq("user_id", other).maybeSingle();
+        if (contact) r.other_phone = contact.phone;
+      }
+    }
+  } catch (e) {
+    $("callList").innerHTML = "<p class='muted'>" + esc(fail("Could not load call requests", e)) + "</p>";
+    return;
+  }
+  $("callList").innerHTML = rows.length ? rows.map((r) => {
+    const incoming = r.recipient_id === state.me.id;
+    const otherName = incoming ? (r.requester_name || "A comic") : (r.recipient_name || "A comic");
+    return `<div class="comic-card">
+      <p>${incoming ? "📞 <strong>" + esc(otherName) + "</strong> wants to talk" : "You asked <strong>" + esc(otherName) + "</strong> for a call"}
+      · ${esc(r.status)} · ${esc(timeAgo(r.created_at))}</p>
+      ${r.status === "accepted" && r.other_phone
+        ? `<p><a class="btn btn-small btn-primary" href="tel:${esc(r.other_phone)}">Call ${esc(otherName)}</a></p>`
+        : r.status === "accepted" ? "<p class='muted small'>Accepted — they haven't saved a number yet. Message them instead.</p>" : ""}
+      ${incoming && r.status === "pending" ? `<div class="row">
+        <button class="btn btn-small btn-primary" data-call="accepted" data-id="${esc(r.id)}">Accept &amp; share my number</button>
+        <button class="btn btn-small btn-ghost" data-call="declined" data-id="${esc(r.id)}">Decline</button>
+      </div>` : ""}
+    </div>`;
+  }).join("") : "<p class='muted small'>No call requests yet. Use “Request call” on a comic's board card.</p>";
+}
+
+$("callList").addEventListener("click", async (event) => {
+  const btn = event.target.closest("button[data-call]");
+  if (!btn) return;
+  try {
+    if (DEMO) {
+      const all = demoStore.read("calls", []);
+      const row = all.find((r) => String(r.id) === btn.dataset.id);
+      if (row) row.status = btn.dataset.call;
+      demoStore.write("calls", all);
+    } else {
+      const { error } = await sb.from("call_requests")
+        .update({ status: btn.dataset.call, updated_at: new Date().toISOString() })
+        .eq("id", btn.dataset.id);
+      if (error) throw error;
+    }
+    await loadCallRequests();
+  } catch (e) { alert(fail("Could not update call request", e)); }
+});
+
+/* ---------- travel tips ---------- */
+$("tipForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const row = {
+    author_id: state.me.id,
+    title: $("tipTitle").value.trim(),
+    city: $("tipCity").value.trim() || null,
+    state: $("tipState").value.trim() || null,
+    category: $("tipCategory").value,
+    body: $("tipBody").value.trim()
+  };
+  try {
+    if (DEMO) {
+      const all = demoStore.read("tips", []);
+      all.unshift({ ...row, id: Date.now(), display_name: state.me.name, created_at: new Date().toISOString() });
+      demoStore.write("tips", all);
+    } else {
+      const { error } = await sb.from("travel_tips").insert(row);
+      if (error) throw error;
+    }
+    event.target.reset();
+    setMsg("tipMsg", "Tip posted. Thanks for helping the next comic through town.");
+    await loadTips();
+  } catch (e) { setMsg("tipMsg", fail("Could not post tip", e), true); }
+});
+
+async function loadTips() {
+  if (!state.me) return;
+  let rows = [];
+  try {
+    if (DEMO) rows = demoStore.read("tips", []);
+    else {
+      const { data, error } = await sb.from("travel_tips")
+        .select("*, profiles!travel_tips_author_id_fkey(display_name)")
+        .order("created_at", { ascending: false }).limit(100);
+      if (error) throw error;
+      rows = (data || []).map((t) => ({
+        ...t, display_name: (t.profiles && t.profiles.display_name) || "A comic"
+      }));
+    }
+  } catch (e) {
+    $("tipList").innerHTML = "<p class='muted'>" + esc(fail("Could not load tips", e)) + "</p>";
+    return;
+  }
+  rows = rows.filter((t) => !state.blocked.has(t.author_id));
+  $("tipList").innerHTML = rows.length ? rows.map((t) => `
+    <article class="tip-card">
+      <h3>${esc(t.title)}</h3>
+      <p class="muted small">${esc(t.category)}${t.city ? " · " + esc(t.city) + (t.state ? ", " + esc(t.state) : "") : ""}
+        · by ${esc(t.display_name || "A comic")} · ${esc(timeAgo(t.created_at))}</p>
+      <p>${esc(t.body)}</p>
+    </article>`).join("")
+    : "<p class='muted'>No travel tips yet. Post the first good-food or cheap-gas find.</p>";
+}
+
+/* ---------- sponsors, deals, tip jar ---------- */
+async function loadSponsorsAndDeals() {
+  if (DEMO) return; // placeholders in the HTML stay as-is
+  try {
+    const { data: sponsors } = await sb.from("sponsors")
+      .select("*").eq("active", true).order("sort_order").limit(5);
+    if (sponsors && sponsors.length) {
+      $("sponsorList").innerHTML = sponsors.map((s) => `
+        <p><strong>${esc(s.name)}</strong>${s.tagline ? " — " + esc(s.tagline) : ""}
+        ${s.url ? `<br><a href="${esc(s.url)}" target="_blank" rel="noopener">Visit sponsor</a>` : ""}</p>`).join("");
+    }
+    const { data: deals } = await sb.from("local_deals")
+      .select("*").eq("active", true).order("created_at", { ascending: false }).limit(20);
+    const live = (deals || []).filter((d) => !d.expires_at || new Date(d.expires_at) > new Date());
+    if (live.length) {
+      $("dealList").innerHTML = live.map((d) => `
+        <div class="comic-card">
+          <h3>${esc(d.business_name)}</h3>
+          <p class="muted small">${esc([d.city, d.state].filter(Boolean).join(", "))}</p>
+          <p>${esc(d.offer_text)}</p>
+          ${d.url ? `<p><a href="${esc(d.url)}" target="_blank" rel="noopener">Details</a></p>` : ""}
+        </div>`).join("");
+    }
+  } catch (e) { console.error("sponsors/deals", e); }
+}
+
+$("pledgeForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const dollars = Number($("pledgeAmount").value);
+  if (!dollars || dollars < 1) return setMsg("pledgeMsg", "Enter an amount of $1 or more.", true);
+  try {
+    if (DEMO) {
+      const all = demoStore.read("pledges", []);
+      all.push({ amount_cents: Math.round(dollars * 100), note: $("pledgeNote").value.trim(), created_at: new Date().toISOString() });
+      demoStore.write("pledges", all);
+    } else {
+      const { error } = await sb.from("tip_pledges").insert({
+        from_user_id: state.me.id,
+        amount_cents: Math.round(dollars * 100),
+        note: $("pledgeNote").value.trim() || null
+      });
+      if (error) throw error;
+    }
+    setMsg("pledgeMsg", "Pledge recorded — thank you! No charge was made; real tips turn on later.");
+    event.target.reset();
+    $("pledgeAmount").value = 5;
+  } catch (e) { setMsg("pledgeMsg", fail("Could not record pledge", e), true); }
+});
+
+/* ---------- report / block ---------- */
+$("reportCancel").addEventListener("click", () => $("reportDialog").close());
+$("reportForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!state.reportTarget) return;
+  try {
+    if (DEMO) {
+      const all = demoStore.read("reports", []);
+      all.push({ reported: state.reportTarget, reason: $("reportReason").value, details: $("reportDetails").value });
+      demoStore.write("reports", all);
+    } else {
+      const { error } = await sb.from("reports").insert({
+        reporter_id: state.me.id,
+        reported_user_id: state.reportTarget.id,
+        reason: $("reportReason").value,
+        details: $("reportDetails").value.trim() || null
+      });
+      if (error) throw error;
+    }
+    $("reportDialog").close();
+    alert("Report sent. Thanks for keeping the green room safe.");
+  } catch (e) { alert(fail("Could not send report", e)); }
+});
+
+async function blockUser(id) {
+  try {
+    if (DEMO) {
+      const all = demoStore.read("blocks", []);
+      if (!all.includes(id)) all.push(id);
+      demoStore.write("blocks", all);
+    } else {
+      const { error } = await sb.from("blocks")
+        .upsert({ blocker_id: state.me.id, blocked_id: id }, { onConflict: "blocker_id,blocked_id" });
+      if (error) throw error;
+    }
+    state.blocked.add(id);
+    renderBoard();
+    loadBlocks();
+  } catch (e) { alert(fail("Could not block", e)); }
+}
+
+async function loadBlocks() {
+  if (!state.me) return;
+  let rows = [];
+  try {
+    if (DEMO) {
+      rows = demoStore.read("blocks", []).map((id) => ({ blocked_id: id, display_name: id }));
+    } else {
+      const { data, error } = await sb.from("blocks")
+        .select("blocked_id, profiles!blocks_blocked_id_fkey(display_name)")
+        .eq("blocker_id", state.me.id);
+      if (error) throw error;
+      rows = (data || []).map((b) => ({
+        blocked_id: b.blocked_id,
+        display_name: (b.profiles && b.profiles.display_name) || "A comic"
+      }));
+    }
+  } catch (e) { console.error("blocks", e); return; }
+  state.blocked = new Set(rows.map((r) => r.blocked_id));
+  $("blockList").innerHTML = rows.length ? rows.map((r) => `
+    <div class="row space-between"><span>${esc(r.display_name)}</span>
+      <button class="btn btn-small btn-ghost" data-unblock="${esc(r.blocked_id)}">Unblock</button></div>`).join("")
+    : "<p class='muted small'>You haven't blocked anyone.</p>";
+}
+$("blockList").addEventListener("click", async (event) => {
+  const btn = event.target.closest("button[data-unblock]");
+  if (!btn) return;
+  const id = btn.dataset.unblock;
+  try {
+    if (DEMO) demoStore.write("blocks", demoStore.read("blocks", []).filter((x) => x !== id));
+    else {
+      const { error } = await sb.from("blocks").delete()
+        .eq("blocker_id", state.me.id).eq("blocked_id", id);
+      if (error) throw error;
+    }
+    state.blocked.delete(id);
+    await loadBlocks();
+    renderBoard();
+  } catch (e) { alert(fail("Could not unblock", e)); }
+});
+
+/* ---------- realtime ---------- */
+function subscribeRealtime() {
+  if (DEMO || state.channel) return;
+  state.channel = sb.channel("rgr-live")
+    .on("postgres_changes", { event: "*", schema: "public", table: "statuses" }, () => loadBoard())
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "messages" }, () => {
+      if (!$("tab-chat").classList.contains("hidden")) loadMessages();
+    })
+    .on("postgres_changes", { event: "*", schema: "public", table: "call_requests" }, () => loadCallRequests())
+    .subscribe();
+}
+
+/* ---------- PWA install + service worker ---------- */
+let installPrompt = null;
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  installPrompt = event;
+  $("installBtn").classList.remove("hidden");
+});
+$("installBtn").addEventListener("click", async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice;
+  installPrompt = null;
+  $("installBtn").classList.add("hidden");
+});
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js").catch((e) => console.error("SW", e));
+  });
+}
+
+/* ---------- boot ---------- */
+if (DEMO) {
+  const banner = $("modeBanner");
+  banner.textContent = "Demo mode: no backend connected yet, so data stays in this browser. " +
+    "Add config.js (see README) to go live for the beta.";
+  banner.classList.remove("hidden");
+}
+restoreSession();
