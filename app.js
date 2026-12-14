@@ -261,6 +261,44 @@ async function loadBoard() {
     return;
   }
   renderBoard();
+  loadPeople();
+}
+
+async function loadPeople() {
+  const el = $("peopleList");
+  if (!el) return;
+  try {
+    if (DEMO) {
+      el.innerHTML = "<p class='muted'>Demo mode: only you.</p>";
+      return;
+    }
+    const { data, error } = await sb.from("profiles")
+      .select("id, display_name, home_city")
+      .order("display_name", { ascending: true })
+      .limit(500);
+    if (error) throw error;
+    const liveIds = new Set(state.board.map((r) => r.user_id));
+    const people = (data || []).filter((p) => !state.blocked.has(p.id));
+    if (!people.length) {
+      el.innerHTML = "<p class='muted'>No comics have signed up yet.</p>";
+      return;
+    }
+    el.innerHTML = people.map((p) => {
+      const mine = state.me && p.id === state.me.id;
+      const live = liveIds.has(p.id);
+      return `<article class="comic-card">
+        <h3>${esc(p.display_name)}${mine ? " (you)" : ""}</h3>
+        <p>${live ? '<span class="badge meet">🟢 Available now</span>' : '<span class="badge">Not on the road</span>'}
+        ${p.home_city ? `<span class="muted"> · ${esc(p.home_city)}</span>` : ""}</p>
+        ${mine ? "" : `<div class="row wrap">
+          <button class="btn btn-small" data-act="dm" data-id="${esc(p.id)}" data-name="${esc(p.display_name)}">Message</button>
+          <button class="btn btn-small" data-act="call" data-id="${esc(p.id)}" data-name="${esc(p.display_name)}">Request call</button>
+        </div>`}
+      </article>`;
+    }).join("");
+  } catch (e) {
+    el.innerHTML = "<p class='muted'>" + esc(fail("Could not load comics", e)) + "</p>";
+  }
 }
 
 function renderBoard() {
@@ -269,6 +307,8 @@ function renderBoard() {
     !state.blocked.has(r.user_id) &&
     (!q || [r.display_name, r.area_label, r.route_from, r.route_to, r.note]
       .join(" ").toLowerCase().includes(q)));
+  const countEl = $("boardCount");
+  if (countEl) countEl.textContent = rows.length ? rows.length + " available" : "";
   if (!rows.length) {
     $("boardList").innerHTML =
       "<p class='muted'>No comics on the board yet" + (q ? " matching that search" : "") +
@@ -307,7 +347,8 @@ function renderBoard() {
   }).join("");
 }
 
-$("boardList").addEventListener("click", async (event) => {
+document.addEventListener("click", async (event) => {
+  if (!event.target.closest("#boardList, #peopleList")) return;
   const btn = event.target.closest("button[data-act]");
   if (!btn) return;
   const { act, id, name } = btn.dataset;

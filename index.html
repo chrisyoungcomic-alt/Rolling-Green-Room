@@ -105,13 +105,19 @@
 
         <div class="card">
           <div class="row space-between">
-            <h2>On the road now</h2>
+            <h2>Comics available now <span id="boardCount" class="pill"></span></h2>
             <button class="btn btn-small btn-ghost" type="button" id="refreshBoardBtn">Refresh</button>
           </div>
-          <label class="search">Search comics, cities, routes
-            <input id="boardSearch" type="search" placeholder="Search…">
+          <label class="search">Filter by name, city, or route (optional)
+            <input id="boardSearch" type="search" placeholder="Everyone available is listed below…">
           </label>
           <div id="boardList" class="stack"><p class="muted">Loading…</p></div>
+        </div>
+
+        <div class="card">
+          <h2>All comics in the beta</h2>
+          <p class="muted small">Everyone who has signed up, whether or not they are on the road right now.</p>
+          <div id="peopleList" class="stack"><p class="muted">Loading…</p></div>
         </div>
       </section>
 
