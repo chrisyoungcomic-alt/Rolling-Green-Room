@@ -144,11 +144,14 @@
         </div>
         <div class="card">
           <h3>Call requests</h3>
-          <p class="muted small">Phone numbers are shared only after the other comic accepts your call request.</p>
+          <p class="muted small">Your phone and Messenger are shared only after the other comic accepts your call request — then they can tap either one to reach you.</p>
           <label>Your cell (private until you accept a call)
             <input id="myPhone" type="tel" autocomplete="tel" maxlength="30" placeholder="555-555-5555">
           </label>
-          <button class="btn btn-small" type="button" id="savePhoneBtn">Save my number privately</button>
+          <label>Your Messenger username (private until you accept a call)
+            <input id="myMessenger" type="text" maxlength="60" placeholder="e.g. chrisyoungcomic">
+          </label>
+          <button class="btn btn-small" type="button" id="savePhoneBtn">Save my contact info privately</button>
           <div id="callList" class="stack"></div>
         </div>
       </section>

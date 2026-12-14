@@ -452,15 +452,16 @@ $("messageForm").addEventListener("submit", async (event) => {
 /* ---------- call requests + private phone ---------- */
 $("savePhoneBtn").addEventListener("click", async () => {
   const phone = $("myPhone").value.trim();
-  if (!phone) return alert("Enter your cell number first.");
+  const messenger = $("myMessenger").value.trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?(m\.me|facebook\.com)\//i, "").replace(/\/$/, "");
+  if (!phone && !messenger) return alert("Enter your cell number and/or Messenger username first.");
   try {
-    if (DEMO) demoStore.write("myPhone", phone);
+    if (DEMO) { demoStore.write("myPhone", phone); demoStore.write("myMessenger", messenger); }
     else {
       const { error } = await sb.from("private_contacts")
-        .upsert({ user_id: state.me.id, phone }, { onConflict: "user_id" });
+        .upsert({ user_id: state.me.id, phone: phone || null, messenger: messenger || null }, { onConflict: "user_id" });
       if (error) throw error;
     }
-    alert("Saved privately. It's shared only with a comic whose call request you accept (or who accepts yours).");
+    alert("Saved privately. Shared only with a comic whose call request you accept (or who accepts yours) — they can tap to call or message you on Messenger.");
   } catch (e) { alert(fail("Could not save number", e)); }
 });
 
@@ -505,8 +506,8 @@ async function loadCallRequests() {
       for (const r of rows.filter((x) => x.status === "accepted")) {
         const other = r.requester_id === state.me.id ? r.recipient_id : r.requester_id;
         const { data: contact } = await sb.from("private_contacts")
-          .select("phone").eq("user_id", other).maybeSingle();
-        if (contact) r.other_phone = contact.phone;
+          .select("phone, messenger").eq("user_id", other).maybeSingle();
+        if (contact) { r.other_phone = contact.phone; r.other_messenger = contact.messenger; }
       }
     }
   } catch (e) {
@@ -519,11 +520,15 @@ async function loadCallRequests() {
     return `<div class="comic-card">
       <p>${incoming ? "📞 <strong>" + esc(otherName) + "</strong> wants to talk" : "You asked <strong>" + esc(otherName) + "</strong> for a call"}
       · ${esc(r.status)} · ${esc(timeAgo(r.created_at))}</p>
-      ${r.status === "accepted" && r.other_phone
-        ? `<p><a class="btn btn-small btn-primary" href="tel:${esc(r.other_phone)}">Call ${esc(otherName)}</a></p>`
-        : r.status === "accepted" ? "<p class='muted small'>Accepted — they haven't saved a number yet. Message them instead.</p>" : ""}
+      ${r.status === "accepted" && (r.other_phone || r.other_messenger)
+        ? `<p class="muted small">Choose how to reach ${esc(otherName)}:</p><div class="row wrap">
+            ${r.other_phone ? `<a class="btn btn-small btn-primary" href="tel:${esc(r.other_phone)}">📞 Call</a>
+            <a class="btn btn-small" href="sms:${esc(r.other_phone)}">💬 Text</a>` : ""}
+            ${r.other_messenger ? `<a class="btn btn-small btn-primary" href="https://m.me/${esc(r.other_messenger)}" target="_blank" rel="noopener">Messenger</a>` : ""}
+          </div>`
+        : r.status === "accepted" ? "<p class='muted small'>Accepted — they haven't saved contact info yet. Message them in the app instead.</p>" : ""}
       ${incoming && r.status === "pending" ? `<div class="row">
-        <button class="btn btn-small btn-primary" data-call="accepted" data-id="${esc(r.id)}">Accept &amp; share my number</button>
+        <button class="btn btn-small btn-primary" data-call="accepted" data-id="${esc(r.id)}">Accept &amp; share my contact info</button>
         <button class="btn btn-small btn-ghost" data-call="declined" data-id="${esc(r.id)}">Decline</button>
       </div>` : ""}
     </div>`;
