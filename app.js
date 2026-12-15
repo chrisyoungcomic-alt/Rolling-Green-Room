@@ -103,23 +103,41 @@ $("authForm").addEventListener("submit", async (event) => {
     return enterApp(me);
   }
   if (!email || !password) return setMsg("authMsg", "Enter your email and password.", true);
-  setMsg("authMsg", mode === "signup" ? "Creating your free account…" : "Signing in…");
+  const authBtns = document.querySelectorAll("#authForm button[type=submit]");
+  authBtns.forEach(b => { b.disabled = true; });
+  setMsg("authMsg", mode === "signup" ? "Creating your free account… please wait." : "Signing in…");
   try {
     if (mode === "signup") {
       if (!name) return setMsg("authMsg", "Enter your stage name so comics know who you are.", true);
       const { data, error } = await sb.auth.signUp({
-        email, password, options: { data: { display_name: name } }
+        email, password,
+        options: {
+          data: { display_name: name },
+          emailRedirectTo: location.origin + location.pathname
+        }
       });
       if (error) throw error;
       if (!data.session) {
-        return setMsg("authMsg", "Account created — check your email to confirm, then sign in.");
+        setMsg("authMsg", "✅ Account created! Check your email and tap the confirmation link to finish, then come back here and sign in. (Check spam/junk if you don't see it.)");
+        return;
       }
     } else {
       const { error } = await sb.auth.signInWithPassword({ email, password });
       if (error) throw error;
     }
     await restoreSession();
-  } catch (e) { setMsg("authMsg", fail("Could not sign in", e), true); }
+  } catch (e) {
+    const m = (e && e.message) || "";
+    if (/security purposes|after \d+ seconds/i.test(m)) {
+      setMsg("authMsg", "✅ We already sent your confirmation email — check your inbox (and spam/junk) and tap the link, then sign in. No need to click again.", false);
+    } else if (/already registered|already exists/i.test(m)) {
+      setMsg("authMsg", "That email already has an account — tap Sign in instead. If you never confirmed, check your email for the confirmation link.", true);
+    } else {
+      setMsg("authMsg", fail(mode === "signup" ? "Could not create account" : "Could not sign in", e), true);
+    }
+  } finally {
+    document.querySelectorAll("#authForm button[type=submit]").forEach(b => { b.disabled = false; });
+  }
 });
 
 $("signOutBtn").addEventListener("click", async () => {
@@ -777,6 +795,9 @@ if (DEMO) {
   banner.textContent = "Demo mode: no backend connected yet, so data stays in this browser. " +
     "Add config.js (see README) to go live for the beta.";
   banner.classList.remove("hidden");
+}
+if (/type=(signup|email)/.test(location.hash)) {
+  setTimeout(() => setMsg("authMsg", "✅ Email confirmed — welcome! You're signed in, or sign in below to get started."), 400);
 }
 restoreSession();
 
