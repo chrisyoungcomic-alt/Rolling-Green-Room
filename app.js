@@ -507,6 +507,8 @@ async function loadCallRequests() {
     if (DEMO) {
       rows = demoStore.read("calls", []);
     } else {
+      const { data: mine } = await sb.from("private_contacts").select("phone, messenger").eq("user_id", state.me.id).maybeSingle();
+      if (mine) { if (mine.phone) $("myPhone").value = mine.phone; if (mine.messenger) $("myMessenger").value = mine.messenger; }
       const { data, error } = await sb.from("call_requests")
         .select("*").order("created_at", { ascending: false }).limit(50);
       if (error) throw error;
