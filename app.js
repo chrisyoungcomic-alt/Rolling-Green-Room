@@ -30,7 +30,11 @@ const state = {
   dmWith: null,        // { id, name } or null = lobby
   myCoords: null,      // { lat, lng } rounded, only if user opted in this session
   reportTarget: null,
-  channel: null
+  channel: null,
+  people: [],          // all profiles, for the roster under the board
+  myContact: null,     // { phone, messenger } on file, or null if none saved
+  dismissedAlerts: new Set(), // "id:status" the user waved away this session
+  seenAlertKeys: null  // null until first load, so old requests don't buzz
 };
 
 /* ---------- local demo storage ---------- */
@@ -71,6 +75,17 @@ function milesBetween(a, b) {
 function fail(prefix, error) {
   console.error(prefix, error);
   return prefix + ": " + (error && error.message ? error.message : "something went wrong");
+}
+/* In-page notice — replaces browser alert() popups, which iPhone/Chrome
+   can block and drivers can miss. */
+let toastTimer = null;
+function toast(text) {
+  const el = $("toast");
+  el.textContent = text;
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 12000);
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 /* ---------- tabs ---------- */
@@ -287,7 +302,8 @@ async function loadPeople() {
   if (!el) return;
   try {
     if (DEMO) {
-      el.innerHTML = "<p class='muted'>Demo mode: only you.</p>";
+      state.people = [];
+      renderPeople();
       return;
     }
     const { data, error } = await sb.from("profiles")
@@ -295,29 +311,47 @@ async function loadPeople() {
       .order("display_name", { ascending: true })
       .limit(500);
     if (error) throw error;
-    const liveIds = new Set(state.board.map((r) => r.user_id));
-    const people = (data || []).filter((p) => !state.blocked.has(p.id));
-    if (!people.length) {
-      el.innerHTML = "<p class='muted'>No comics have signed up yet.</p>";
-      return;
-    }
-    el.innerHTML = people.map((p) => {
-      const mine = state.me && p.id === state.me.id;
-      const live = liveIds.has(p.id);
-      return `<article class="comic-card">
-        <h3>${esc(p.display_name)}${mine ? " (you)" : ""}</h3>
-        <p>${live ? '<span class="badge meet">🟢 Available now</span>' : '<span class="badge">Not on the road</span>'}
-        ${p.home_city ? `<span class="muted"> · ${esc(p.home_city)}</span>` : ""}</p>
-        ${mine ? "" : `<div class="row wrap">
-          <button class="btn btn-small" data-act="dm" data-id="${esc(p.id)}" data-name="${esc(p.display_name)}">Message</button>
-          <button class="btn btn-small" data-act="call" data-id="${esc(p.id)}" data-name="${esc(p.display_name)}">Request call</button>
-        </div>`}
-      </article>`;
-    }).join("");
+    state.people = (data || []).filter((p) => !state.blocked.has(p.id));
   } catch (e) {
     el.innerHTML = "<p class='muted'>" + esc(fail("Could not load comics", e)) + "</p>";
+    return;
   }
+  renderPeople();
 }
+
+function renderPeople() {
+  const el = $("peopleList");
+  if (!el) return;
+  if (DEMO) { el.innerHTML = "<p class='muted'>Demo mode: only you.</p>"; return; }
+  const liveIds = new Set(state.board.map((r) => r.user_id));
+  // Available comics already have a full card above — never list anyone twice.
+  const rest = state.people.filter((p) => !liveIds.has(p.id));
+  const hide = $("hideUnavailable") && $("hideUnavailable").checked;
+  if (hide) {
+    el.innerHTML = rest.length
+      ? "<p class='muted small'>" + rest.length + " comic" + (rest.length === 1 ? "" : "s") +
+        " signed up but not available right now — untick “Hide unavailable comics” to see them.</p>"
+      : "<p class='muted small'>Everyone signed up is available now, listed above.</p>";
+    return;
+  }
+  if (!rest.length) {
+    el.innerHTML = "<p class='muted'>Everyone signed up is available now, listed above.</p>";
+    return;
+  }
+  el.innerHTML = rest.map((p) => {
+    const mine = state.me && p.id === state.me.id;
+    return `<article class="comic-card dim">
+      <h3>${esc(p.display_name)}${mine ? " (you)" : ""}</h3>
+      <p><span class="badge">⚪ Not available now</span>
+      ${p.home_city ? `<span class="muted"> · ${esc(p.home_city)}</span>` : ""}</p>
+      ${mine ? "" : `<div class="row wrap">
+        <button class="btn btn-small" data-act="dm" data-id="${esc(p.id)}" data-name="${esc(p.display_name)}">Message</button>
+        <button class="btn btn-small" data-act="call" data-id="${esc(p.id)}" data-name="${esc(p.display_name)}">Request call</button>
+      </div>`}
+    </article>`;
+  }).join("");
+}
+if ($("hideUnavailable")) $("hideUnavailable").addEventListener("change", renderPeople);
 
 function renderBoard() {
   const q = $("boardSearch").value.trim().toLowerCase();
@@ -471,7 +505,7 @@ $("messageForm").addEventListener("submit", async (event) => {
 $("savePhoneBtn").addEventListener("click", async () => {
   const phone = $("myPhone").value.trim();
   const messenger = $("myMessenger").value.trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?(m\.me|facebook\.com)\//i, "").replace(/\/$/, "");
-  if (!phone && !messenger) return alert("Enter your cell number and/or Messenger username first.");
+  if (!phone && !messenger) return setMsg("savePhoneMsg", "Enter your cell number and/or Messenger username first.", true);
   try {
     if (DEMO) { demoStore.write("myPhone", phone); demoStore.write("myMessenger", messenger); }
     else {
@@ -479,12 +513,40 @@ $("savePhoneBtn").addEventListener("click", async () => {
         .upsert({ user_id: state.me.id, phone: phone || null, messenger: messenger || null }, { onConflict: "user_id" });
       if (error) throw error;
     }
-    alert("Saved privately. Shared only with a comic whose call request you accept (or who accepts yours) — they can tap to call or message you on Messenger.");
-  } catch (e) { alert(fail("Could not save number", e)); }
+    state.myContact = { phone: phone || null, messenger: messenger || null };
+    renderPhoneStatus();
+    setMsg("savePhoneMsg", "✅ Saved privately. Shared only with a comic whose call request you accept (or who accepts yours) — they can tap to call or message you on Messenger.");
+    toast("✅ Contact info saved privately.");
+  } catch (e) { setMsg("savePhoneMsg", fail("Could not save number", e), true); }
+});
+
+function renderPhoneStatus() {
+  const el = $("phoneStatus");
+  const c = state.myContact;
+  const hasPhone = !!(c && c.phone);
+  if (el) {
+    if (hasPhone) {
+      el.textContent = "✅ Cell number on file: " + c.phone + " — private until a call is accepted.";
+      el.className = "phone-status ok";
+    } else if (c && c.messenger) {
+      el.textContent = "⚠️ Messenger on file, but no cell number — comics can't ring you. Add your cell below.";
+      el.className = "phone-status missing";
+    } else {
+      el.textContent = "⚠️ No cell number on file — comics can't call you back. Add it below; it stays private until you accept a call.";
+      el.className = "phone-status missing";
+    }
+  }
+  const prompt = $("phonePrompt");
+  if (prompt) prompt.classList.toggle("hidden", hasPhone);
+}
+if ($("phonePromptBtn")) $("phonePromptBtn").addEventListener("click", () => {
+  showTab("chat");
+  $("myPhone").focus();
+  $("myPhone").scrollIntoView({ behavior: "smooth", block: "center" });
 });
 
 async function requestCall(id, name) {
-  if (!confirm("Ask " + name + " for a call? Your number is shared only if they accept.")) return;
+  // One tap sends it — no confirmation popups to fumble with on the road.
   try {
     if (DEMO) {
       const all = demoStore.read("calls", []);
@@ -495,9 +557,9 @@ async function requestCall(id, name) {
         .insert({ requester_id: state.me.id, recipient_id: id });
       if (error) throw error;
     }
-    alert("Call request sent to " + name + ".");
+    toast("📞 Call request sent to " + name + ". Keep this app open — a big banner will appear here the moment they accept. Your number is shared only if they accept.");
     await loadCallRequests();
-  } catch (e) { alert(fail("Could not send call request", e)); }
+  } catch (e) { toast(fail("Could not send call request", e)); }
 }
 
 async function loadCallRequests() {
@@ -506,8 +568,12 @@ async function loadCallRequests() {
   try {
     if (DEMO) {
       rows = demoStore.read("calls", []);
+      state.myContact = { phone: demoStore.read("myPhone", "") || null, messenger: demoStore.read("myMessenger", "") || null };
+      if (state.myContact.phone) $("myPhone").value = state.myContact.phone;
+      if (state.myContact.messenger) $("myMessenger").value = state.myContact.messenger;
     } else {
       const { data: mine } = await sb.from("private_contacts").select("phone, messenger").eq("user_id", state.me.id).maybeSingle();
+      state.myContact = mine || null;
       if (mine) { if (mine.phone) $("myPhone").value = mine.phone; if (mine.messenger) $("myMessenger").value = mine.messenger; }
       const { data, error } = await sb.from("call_requests")
         .select("*").order("created_at", { ascending: false }).limit(50);
@@ -534,6 +600,8 @@ async function loadCallRequests() {
     $("callList").innerHTML = "<p class='muted'>" + esc(fail("Could not load call requests", e)) + "</p>";
     return;
   }
+  renderPhoneStatus();
+  renderCallAlert(rows);
   $("callList").innerHTML = rows.length ? rows.map((r) => {
     const incoming = r.recipient_id === state.me.id;
     const otherName = incoming ? (r.requester_name || "A comic") : (r.recipient_name || "A comic");
@@ -542,7 +610,7 @@ async function loadCallRequests() {
       · ${esc(r.status)} · ${esc(timeAgo(r.created_at))}</p>
       ${r.status === "accepted" && (r.other_phone || r.other_messenger)
         ? `<p class="muted small">Choose how to reach ${esc(otherName)}:</p><div class="row wrap">
-            ${r.other_phone ? `<a class="btn btn-small btn-primary" href="tel:${esc(String(r.other_phone).replace(/[^0-9+]/g, ""))}">📞 Call now</a>
+            ${r.other_phone ? `<a class="btn btn-primary" href="tel:${esc(String(r.other_phone).replace(/[^0-9+]/g, ""))}">📞 Call ${esc(r.other_phone)} now</a>
             <a class="btn btn-small" href="sms:${esc(String(r.other_phone).replace(/[^0-9+]/g, ""))}">💬 Text</a>` : ""}
             ${r.other_messenger ? `<a class="btn btn-small btn-primary" href="https://m.me/${esc(r.other_messenger)}" target="_blank" rel="noopener">💬 Messenger</a>` : ""}
           </div>`
@@ -555,7 +623,77 @@ async function loadCallRequests() {
   }).join("") : "<p class='muted small'>No call requests yet. Use “Request call” on a comic's board card.</p>";
 }
 
-$("callList").addEventListener("click", async (event) => {
+/* Big, hard-to-miss in-page banner for call requests and approvals.
+   This replaces relying on browser popups or a small note on the page:
+   realtime reloads call requests, so this appears on its own. */
+function renderCallAlert(rows) {
+  const el = $("callAlert");
+  if (!el || !state.me) return;
+  const fresh = (r) => !state.dismissedAlerts.has(r.id + ":" + r.status);
+  const incoming = rows.find((r) => r.recipient_id === state.me.id && r.status === "pending" && fresh(r));
+  const approved = rows.find((r) => r.status === "accepted" && fresh(r) &&
+    new Date(r.created_at) > new Date(Date.now() - 24 * 3600000));
+  const waiting = rows.find((r) => r.requester_id === state.me.id && r.status === "pending" && fresh(r));
+
+  // Buzz once when a genuinely new request/approval shows up (not on first load).
+  const keys = new Set(rows
+    .filter((r) => (r.recipient_id === state.me.id && r.status === "pending") || r.status === "accepted")
+    .map((r) => r.id + ":" + r.status));
+  if (state.seenAlertKeys && [...keys].some((k) => !state.seenAlertKeys.has(k))) {
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  }
+  state.seenAlertKeys = keys;
+
+  let html = "";
+  if (incoming) {
+    const name = incoming.requester_name || "A comic";
+    html = `<h2>📞 ${esc(name)} wants to talk!</h2>
+      <p>Accept and your contact info is shared with ${esc(name)} only, so you can call each other.</p>
+      <div class="row">
+        <button class="btn btn-call-now" type="button" data-call="accepted" data-id="${esc(incoming.id)}">✅ Accept call</button>
+        <button class="btn btn-ghost" type="button" data-call="declined" data-id="${esc(incoming.id)}">Decline</button>
+      </div>`;
+  } else if (approved) {
+    const incoming2 = approved.recipient_id === state.me.id;
+    const name = incoming2 ? (approved.requester_name || "A comic") : (approved.recipient_name || "A comic");
+    const tel = approved.other_phone ? String(approved.other_phone).replace(/[^0-9+]/g, "") : "";
+    html = `<h2>✅ ${esc(name)} approved your call!</h2>
+      ${approved.other_phone
+        ? `<p>Tap the big button to ring ${esc(name)} now.</p>
+           <div class="row">
+             <a class="btn btn-call-now" href="tel:${esc(tel)}">📞 Call ${esc(approved.other_phone)} now</a>
+             <a class="btn" href="sms:${esc(tel)}">💬 Text</a>
+             ${approved.other_messenger ? `<a class="btn" href="https://m.me/${esc(approved.other_messenger)}" target="_blank" rel="noopener">💬 Messenger</a>` : ""}
+             <button class="btn btn-ghost" type="button" data-dismiss="${esc(approved.id)}:${esc(approved.status)}">Later</button>
+           </div>`
+        : approved.other_messenger
+          ? `<p>${esc(name)} shared Messenger instead of a number.</p>
+             <div class="row">
+               <a class="btn btn-call-now" href="https://m.me/${esc(approved.other_messenger)}" target="_blank" rel="noopener">💬 Message on Messenger</a>
+               <button class="btn btn-ghost" type="button" data-dismiss="${esc(approved.id)}:${esc(approved.status)}">Later</button>
+             </div>`
+          : `<p>${esc(name)} accepted but hasn't saved contact info yet — message them in the app (Chat tab).</p>
+             <div class="row"><button class="btn btn-ghost" type="button" data-dismiss="${esc(approved.id)}:${esc(approved.status)}">Got it</button></div>`}`;
+  } else if (waiting) {
+    const name = waiting.recipient_name || "that comic";
+    html = `<h2>⏳ Waiting on ${esc(name)}…</h2>
+      <p>Your call request is sent. Keep this app open — this banner will turn into a big “Call now” button the moment ${esc(name)} accepts. No need to keep tapping.</p>
+      <div class="row"><button class="btn btn-ghost" type="button" data-dismiss="${esc(waiting.id)}:${esc(waiting.status)}">Hide for now</button></div>`;
+  }
+  el.innerHTML = html;
+  el.classList.toggle("hidden", !html);
+  document.title = html
+    ? "📞 " + (incoming ? "Call request!" : approved ? "Call approved!" : "Waiting on a call…") + " — The Rolling Green Room"
+    : "The Rolling Green Room — Comics calling comics.";
+}
+document.addEventListener("click", (event) => {
+  const btn = event.target.closest("button[data-dismiss]");
+  if (!btn) return;
+  state.dismissedAlerts.add(btn.dataset.dismiss);
+  loadCallRequests();
+});
+
+async function handleCallAction(event) {
   const btn = event.target.closest("button[data-call]");
   if (!btn) return;
   try {
@@ -570,9 +708,14 @@ $("callList").addEventListener("click", async (event) => {
         .eq("id", btn.dataset.id);
       if (error) throw error;
     }
+    toast(btn.dataset.call === "accepted"
+      ? "✅ Call accepted — contact info shared. Tap the big Call now button up top."
+      : "Call request declined.");
     await loadCallRequests();
-  } catch (e) { alert(fail("Could not update call request", e)); }
-});
+  } catch (e) { toast(fail("Could not update call request", e)); }
+}
+$("callList").addEventListener("click", handleCallAction);
+$("callAlert").addEventListener("click", handleCallAction);
 
 /* ---------- travel tips ---------- */
 $("tipForm").addEventListener("submit", async (event) => {

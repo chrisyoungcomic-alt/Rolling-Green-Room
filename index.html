@@ -23,8 +23,10 @@
     <button id="installBtn" class="btn btn-ghost hidden" type="button">Install app</button>
   </header>
 
+  <div id="callAlert" class="call-alert hidden" role="alert" aria-live="assertive"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <div class="safety-banner" role="note">
-    🚗 <strong>Driving?</strong> Don't type or read while driving. Set your status before you roll, or let a passenger handle it.
+    🚗 <strong>Driving safety:</strong> Please obey driving safety laws — don't tap around or read while your vehicle is in motion. Pull over or use hands-free. Set your status before you roll.
   </div>
   <div id="modeBanner" class="mode-banner hidden" role="status"></div>
 
@@ -50,11 +52,16 @@
         <p id="authMsg" class="msg" role="status"></p>
       </form>
       <p class="fineprint">After you tap Create free account, we email you a confirmation link — tap it, then sign in here. No real payments happen in this beta.</p>
+      <p class="fineprint">📞 <strong>For calls:</strong> after you sign in, add your cell number under <strong>Chat → Call requests</strong>. It's needed so a comic who accepts your call (or whose call you accept) can actually ring you — and it stays private until a call is accepted.</p>
     </section>
 
     <div id="appView" class="hidden">
       <!-- Board -->
       <section id="tab-board" class="tab-panel">
+        <div id="phonePrompt" class="phone-prompt hidden" role="note">
+          <p>📞 <strong>No cell number on file yet.</strong> Comics can't call you back without one. It stays private until you accept a call request.</p>
+          <button class="btn btn-primary" type="button" id="phonePromptBtn">Add my cell number</button>
+        </div>
         <div class="card">
           <h2>Your status</h2>
           <form id="statusForm">
@@ -115,8 +122,12 @@
         </div>
 
         <div class="card">
-          <h2>All comics in the beta</h2>
-          <p class="muted small">Everyone who has signed up, whether or not they are on the road right now.</p>
+          <h2>Everyone else in the beta</h2>
+          <p class="muted small">Comics who signed up but aren't available right now. Comics who <em>are</em> available appear once, above — nobody is listed twice.</p>
+          <label class="switch-row toggle-row">
+            <input type="checkbox" id="hideUnavailable" checked>
+            <span><strong>Hide unavailable comics</strong> — show only comics available now</span>
+          </label>
           <div id="peopleList" class="stack"><p class="muted">Loading…</p></div>
         </div>
       </section>
@@ -146,6 +157,7 @@
         <div class="card">
           <h3>Call requests</h3>
           <p class="muted small">Your phone and Messenger are shared only after the other comic accepts your call request — then they can tap either one to reach you.</p>
+          <p id="phoneStatus" class="phone-status" role="status">Checking whether your cell number is on file…</p>
           <label>Your cell (private until you accept a call)
             <input id="myPhone" type="tel" autocomplete="tel" maxlength="30" placeholder="555-555-5555">
           </label>
@@ -153,6 +165,7 @@
             <input id="myMessenger" type="text" maxlength="60" placeholder="e.g. chrisyoungcomic">
           </label>
           <button class="btn btn-small" type="button" id="savePhoneBtn">Save my contact info privately</button>
+          <p id="savePhoneMsg" class="msg" role="status"></p>
           <div id="callList" class="stack"></div>
         </div>
       </section>
