@@ -33,6 +33,7 @@ const state = {
   channel: null,
   people: [],          // all profiles, for the roster under the board
   myContact: null,     // { phone, messenger } on file, or null if none saved
+  bathrooms: [],       // clean bathroom reports
   dismissedAlerts: new Set(), // "id:status" the user waved away this session
   seenAlertKeys: null  // null until first load, so old requests don't buzz
 };
@@ -93,13 +94,14 @@ document.querySelectorAll("#bottomNav button").forEach((btn) => {
   btn.addEventListener("click", () => showTab(btn.dataset.tab));
 });
 function showTab(name) {
-  ["board", "chat", "tips", "more"].forEach((t) => {
+  ["board", "chat", "tips", "bathrooms", "more"].forEach((t) => {
     $("tab-" + t).classList.toggle("hidden", t !== name);
   });
   document.querySelectorAll("#bottomNav button").forEach((b) =>
     b.classList.toggle("active", b.dataset.tab === name));
   if (name === "chat") loadMessages();
   if (name === "tips") loadTips();
+  if (name === "bathrooms") loadBathrooms();
   if (name === "more") { loadSponsorsAndDeals(); loadBlocks(); }
 }
 
@@ -771,6 +773,124 @@ async function loadTips() {
     </article>`).join("")
     : "<p class='muted'>No travel tips yet. Post the first good-food or cheap-gas find.</p>";
 }
+
+/* ---------- clean bathrooms ---------- */
+/* Comics report good clean bathrooms / road stops. Place is only what the
+   reporter types — no user location is required or stored. Signed-in only
+   (RLS on public.bathroom_reports); reporters can delete their own. */
+function bathTableMissing(e) {
+  const m = ((e && (e.code + " " + e.message)) || "").toLowerCase();
+  return m.includes("42p01") || m.includes("pgrst205") || m.includes("bathroom_reports") && (m.includes("does not exist") || m.includes("not find") || m.includes("schema cache"));
+}
+const BATH_SETUP_MSG = "🚻 Clean bathrooms is almost ready — the database table still needs to be created in Supabase (one SQL paste). Reports will work right after that.";
+
+$("bathForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const ratingEl = document.querySelector('input[name="bathRating"]:checked');
+  const row = {
+    reporter_id: state.me.id,
+    place_name: $("bathPlace").value.trim(),
+    town: $("bathTown").value.trim(),
+    state: $("bathState").value.trim() || null,
+    highway_exit: $("bathHighway").value.trim() || null,
+    clean_rating: ratingEl ? Number(ratingEl.value) : 5,
+    feels_safe_night: $("bathSafe").checked,
+    open_late: $("bathOpenLate").checked,
+    easy_parking: $("bathParking").checked,
+    buy_something_first: $("bathBuyFirst").checked,
+    note: $("bathNote").value.trim() || null
+  };
+  if (!row.place_name || !row.town) return setMsg("bathMsg", "Add the place name and town.", true);
+  try {
+    if (DEMO) {
+      const all = demoStore.read("bathrooms", []);
+      all.unshift({ ...row, id: Date.now(), display_name: state.me.name, created_at: new Date().toISOString() });
+      demoStore.write("bathrooms", all);
+    } else {
+      const { error } = await sb.from("bathroom_reports").insert(row);
+      if (error) throw error;
+    }
+    event.target.reset();
+    const five = document.querySelector('input[name="bathRating"][value="5"]');
+    if (five) five.checked = true;
+    setMsg("bathMsg", "Posted — thanks for looking out for the next comic through town. 🚻");
+    toast("🚻 Clean bathroom posted. Thanks!");
+    await loadBathrooms();
+  } catch (e) {
+    setMsg("bathMsg", bathTableMissing(e) ? BATH_SETUP_MSG : fail("Could not post report", e), true);
+  }
+});
+
+async function loadBathrooms() {
+  if (!state.me) return;
+  try {
+    if (DEMO) state.bathrooms = demoStore.read("bathrooms", []);
+    else {
+      const { data, error } = await sb.from("bathroom_reports")
+        .select("*, profiles!bathroom_reports_reporter_id_fkey(display_name)")
+        .order("created_at", { ascending: false }).limit(200);
+      if (error) throw error;
+      state.bathrooms = (data || []).map((b) => ({
+        ...b, display_name: (b.profiles && b.profiles.display_name) || "A comic"
+      }));
+    }
+  } catch (e) {
+    $("bathList").innerHTML = "<p class='muted'>" + esc(bathTableMissing(e) ? BATH_SETUP_MSG : fail("Could not load clean bathrooms", e)) + "</p>";
+    return;
+  }
+  renderBathrooms();
+}
+
+function renderBathrooms() {
+  const q = ($("bathSearch").value || "").trim().toLowerCase();
+  const sort = $("bathSort").value;
+  let rows = state.bathrooms.filter((b) => !state.blocked.has(b.reporter_id));
+  if (q) rows = rows.filter((b) =>
+    [b.place_name, b.town, b.state, b.highway_exit, b.note]
+      .filter(Boolean).join(" ").toLowerCase().includes(q));
+  rows = [...rows].sort((a, b) => {
+    if (sort === "cleanest") return (b.clean_rating - a.clean_rating) || (new Date(b.created_at) - new Date(a.created_at));
+    if (sort === "safest") return ((b.feels_safe_night ? 1 : 0) - (a.feels_safe_night ? 1 : 0)) || (b.clean_rating - a.clean_rating) || (new Date(b.created_at) - new Date(a.created_at));
+    return new Date(b.created_at) - new Date(a.created_at);
+  });
+  $("bathList").innerHTML = rows.length ? rows.map((b) => {
+    const badges = [
+      b.feels_safe_night ? '<span class="badge meet">🌙 Feels safe at night</span>' : "",
+      b.open_late ? '<span class="badge">🕐 Open late</span>' : "",
+      b.easy_parking ? '<span class="badge">🅿️ Easy parking</span>' : "",
+      b.buy_something_first ? '<span class="badge traveling">🛒 Buy something first</span>' : ""
+    ].join("");
+    const where = [b.town + (b.state ? ", " + b.state : ""), b.highway_exit].filter(Boolean).join(" · ");
+    return `
+    <article class="bath-card">
+      <h3>${esc(b.place_name)}</h3>
+      <p class="bath-stars" aria-label="Clean rating ${esc(b.clean_rating)} of 5">${"⭐".repeat(Math.max(1, Math.min(5, b.clean_rating || 1)))}</p>
+      <p class="muted small">${esc(where)} · reported by ${esc(b.display_name || "A comic")} · ${esc(timeAgo(b.created_at))}</p>
+      ${badges ? `<p class="bath-badges">${badges}</p>` : ""}
+      ${b.note ? `<p>${esc(b.note)}</p>` : ""}
+      ${state.me && b.reporter_id === state.me.id ? `<button class="btn btn-small btn-ghost" type="button" data-bath-delete="${esc(b.id)}">Delete my report</button>` : ""}
+    </article>`;
+  }).join("")
+    : "<p class='muted'>" + (q ? "No stops match that search yet." : "No clean bathrooms reported yet. Post the first good stop below. 🚻") + "</p>";
+}
+$("bathSearch").addEventListener("input", renderBathrooms);
+$("bathSort").addEventListener("change", renderBathrooms);
+$("refreshBathBtn").addEventListener("click", loadBathrooms);
+$("bathList").addEventListener("click", async (event) => {
+  const btn = event.target.closest("[data-bath-delete]");
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    if (DEMO) {
+      demoStore.write("bathrooms", demoStore.read("bathrooms", []).filter((b) => String(b.id) !== btn.dataset.bathDelete));
+    } else {
+      const { error } = await sb.from("bathroom_reports").delete().eq("id", btn.dataset.bathDelete);
+      if (error) throw error;
+    }
+    toast("Report deleted.");
+    await loadBathrooms();
+  } catch (e) { btn.disabled = false; toast(fail("Could not delete report", e)); }
+});
 
 /* ---------- sponsors, deals, tip jar ---------- */
 async function loadSponsorsAndDeals() {

@@ -196,6 +196,58 @@
         <div id="tipList" class="stack"></div>
       </section>
 
+      <!-- Clean bathrooms -->
+      <section id="tab-bathrooms" class="tab-panel hidden">
+        <div class="card">
+          <h2>🚻 Clean bathrooms</h2>
+          <p class="muted small">Good clean bathrooms and road stops, reported by comics. A big help on the road — especially late at night. Only report places you've actually stopped; no location tracking, just what you type.</p>
+          <label class="search">Search by town, highway, exit, or place
+            <input id="bathSearch" type="search" placeholder="e.g. I-75, Lansing, Pilot…">
+          </label>
+          <label>Sort
+            <select id="bathSort">
+              <option value="newest" selected>Newest first</option>
+              <option value="cleanest">Cleanest first</option>
+              <option value="safest">Feels safe at night first</option>
+            </select>
+          </label>
+          <div class="row"><button class="btn btn-small btn-ghost" type="button" id="refreshBathBtn">Refresh</button></div>
+          <div id="bathList" class="stack"><p class="muted">Loading…</p></div>
+        </div>
+        <div class="card">
+          <h2>Report a clean bathroom</h2>
+          <p class="muted small">Fast, while you're stopped — pull over first, never type while driving.</p>
+          <form id="bathForm">
+            <label>Place name <input id="bathPlace" maxlength="100" required placeholder="e.g. Pilot Travel Center, rest area, diner…"></label>
+            <div class="grid2">
+              <label>Town / city <input id="bathTown" maxlength="60" required placeholder="Town"></label>
+              <label>State <input id="bathState" maxlength="30" placeholder="MI"></label>
+            </div>
+            <label>Highway / exit (optional) <input id="bathHighway" maxlength="80" placeholder="e.g. I-75 Exit 164"></label>
+            <fieldset>
+              <legend>How clean? ⭐</legend>
+              <div class="segmented" role="radiogroup" aria-label="Clean rating">
+                <label><input type="radio" name="bathRating" value="1">1</label>
+                <label><input type="radio" name="bathRating" value="2">2</label>
+                <label><input type="radio" name="bathRating" value="3">3</label>
+                <label><input type="radio" name="bathRating" value="4">4</label>
+                <label><input type="radio" name="bathRating" value="5" checked>5 — spotless</label>
+              </div>
+            </fieldset>
+            <div class="checks">
+              <label><input type="checkbox" id="bathSafe"> 🌙 Feels safe at night (well-lit, busy)</label>
+              <label><input type="checkbox" id="bathOpenLate"> 🕐 Open late / 24 hours</label>
+              <label><input type="checkbox" id="bathParking"> 🅿️ Easy parking</label>
+              <label><input type="checkbox" id="bathBuyFirst"> 🛒 Buy something first</label>
+            </div>
+            <label>Note (optional) <textarea id="bathNote" maxlength="500" rows="2" placeholder="Anything the next comic should know?"></textarea></label>
+            <button class="btn btn-small btn-ghost mic-btn" type="button" data-mic="bathNote" aria-label="Dictate note">🎙️ Talk your note</button>
+            <button class="btn btn-primary" type="submit">Post clean bathroom</button>
+            <p id="bathMsg" class="msg" role="status"></p>
+          </form>
+        </div>
+      </section>
+
       <!-- More -->
       <section id="tab-more" class="tab-panel hidden">
         <div class="card sponsor-slot">
@@ -239,6 +291,7 @@
     <button type="button" data-tab="board" class="active">🚗<span>Board</span></button>
     <button type="button" data-tab="chat">💬<span>Chat</span></button>
     <button type="button" data-tab="tips">🧭<span>Tips</span></button>
+    <button type="button" data-tab="bathrooms">🚻<span>Stops</span></button>
     <button type="button" data-tab="more">⭐<span>More</span></button>
   </nav>
 

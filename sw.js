@@ -1,7 +1,7 @@
 // The Rolling Green Room service worker — caches the app shell so the
 // installed PWA opens fast and works briefly offline. Live data (Supabase)
 // is never cached.
-const CACHE = "rgr-shell-v2";
+const CACHE = "rgr-shell-v3";
 const SHELL = [
   "./",
   "./index.html",
